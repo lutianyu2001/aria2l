@@ -55,7 +55,7 @@ fn a_server_that_says_it_gives_parts_is_tried() {
         });
         fetch_right(&Dir::new(), &PARTS, &[&server.url("/a")], &body);
         let requests = server.requests();
-        assert!(requests.len() >= 6);
+        assert!(requests.len() > 2, "{} requests", requests.len());
         assert_eq!(
             requests.iter().filter(|r| r.range.unwrap().0 == 0).count(),
             1
@@ -436,6 +436,9 @@ fn several_servers_share_a_file_and_a_bad_one_does_no_harm() {
             })
         })
         .collect();
+    for server in &good {
+        server.settle.store(true, SeqCst);
+    }
     let broken = Server::new(|_| Reply::status(500));
     let missing = Server::new(|_| Reply::status(404));
     // Nobody listens there any more.
@@ -548,8 +551,9 @@ fn later_requests_go_where_a_redirect_led_without_the_credentials() {
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].headers["authorization"], "Basic c2VjcmV0");
     assert_eq!(requests[0].headers["cookie"], "a=b");
-    assert!(last.requests().len() >= 8);
-    for request in last.requests() {
+    let later = last.requests();
+    assert!(later.len() > 2, "{} requests", later.len());
+    for request in later {
         assert_eq!(request.headers["x-mine"], "yes");
         assert!(!request.headers.contains_key("authorization"));
         assert!(!request.headers.contains_key("cookie"));

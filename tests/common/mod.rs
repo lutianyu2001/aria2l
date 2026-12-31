@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -162,6 +162,9 @@ pub struct Server {
     /// Bodies' bytes given to the socket.
     pub sent: Arc<AtomicUsize>,
     pub connections: Arc<AtomicUsize>,
+    /// Whether a request waits a little for the one before it to be over here, too, before `Request::open` is
+    /// counted: the server learns that later than the client, who may have sent the next one by then.
+    pub settle: Arc<AtomicBool>,
 }
 
 struct Shared {
@@ -169,6 +172,7 @@ struct Shared {
     log: Arc<Mutex<Vec<Request>>>,
     sent: Arc<AtomicUsize>,
     open: AtomicUsize,
+    settle: Arc<AtomicBool>,
 }
 
 impl Server {
@@ -207,11 +211,13 @@ impl Server {
         let port = listener.local_addr().unwrap().port();
         let (log, sent) = (Arc::default(), Arc::default());
         let connections = Arc::new(AtomicUsize::new(0));
+        let settle = Arc::new(AtomicBool::new(false));
         let shared = Arc::new(Shared {
             answer: Box::new(answer),
             log: Arc::clone(&log),
             sent: Arc::clone(&sent),
             open: AtomicUsize::new(0),
+            settle: Arc::clone(&settle),
         });
         let count = Arc::clone(&connections);
         thread::spawn(move || {
@@ -241,6 +247,7 @@ impl Server {
             log,
             sent,
             connections,
+            settle,
         }
     }
 
@@ -297,7 +304,12 @@ impl Shared {
                 let (a, b) = v.strip_prefix("bytes=").unwrap().split_once('-').unwrap();
                 (a.parse().unwrap(), b.parse().ok())
             });
-            let open = self.open.fetch_add(1, SeqCst) + 1;
+            let mut open = self.open.fetch_add(1, SeqCst) + 1;
+            let until = Instant::now() + Duration::from_millis(500);
+            while self.settle.load(SeqCst) && open > 1 && Instant::now() < until {
+                thread::sleep(Duration::from_millis(1));
+                open = self.open.load(SeqCst);
+            }
             let request = {
                 let mut log = self.log.lock().unwrap();
                 let request = Request {
