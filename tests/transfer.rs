@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering::SeqCst;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use aria2l::{Config, DownloadId, Event, RunMode, Session, Status};
+use aria2l::{Code, Config, DownloadId, Event, RunMode, Session, Status};
 use common::*;
 
 const MB: usize = 1 << 20;
@@ -897,6 +897,39 @@ fn https_with_a_certificate_that_is_checked() {
     assert_eq!(server.requests().len(), before);
     let options = [("check-certificate", "false")];
     fetch_right(&Dir::new(), &options, &[&url], &body);
+}
+
+#[test]
+fn a_certificate_that_is_not_trusted_is_refused_once() {
+    let body = content(43, 1000);
+    let server = Server::file(&body);
+    let answer = body.clone();
+    let secure = Server::tls(move |r| Reply::good(r, &answer));
+    let dir = Dir::new();
+    let mut session = session(&dir, &[]);
+    let mut ids = Vec::new();
+    for n in 0..20 {
+        let bad = format!("https://localhost:{}/{n}", secure.port);
+        let good = server.url(&format!("/{n}"));
+        let uris = [bad.as_str(), good.as_str()];
+        ids.push(session.add_uri(&uris[..1 + n % 2], &[], None).unwrap());
+    }
+    let start = Instant::now();
+    run(&mut session);
+    // Tries that wait longer each time would take more than a minute.
+    assert!(start.elapsed() < Duration::from_secs(5));
+    for (n, id) in ids.into_iter().enumerate() {
+        let download = session.download_handle(id).unwrap();
+        match n % 2 {
+            0 => {
+                let error = download.error.unwrap();
+                assert_eq!(error.code, Code::Network);
+                assert!(error.message.contains("certificate"), "{error}");
+            }
+            _ => assert_eq!(download.status, Status::Complete),
+        }
+    }
+    assert!(secure.connections.load(SeqCst) <= 20);
 }
 
 #[test]

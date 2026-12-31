@@ -122,6 +122,7 @@ While a speed limit is set, parts are cut by size alone, since how fast a connec
 - Failures count for each server by itself. One that fails waits longer each time before it is asked again; one that has
   failed too often in a row is not asked again for this file. A connection that brought a good amount of data, from a
   server that gives parts, starts the count anew. The download fails when no server is left.
+- A server whose certificate is not trusted is not asked again for this file: asking again does not change it.
 - 404 and 410 move on to the next server at once.
 - 429 and 503 mean too many connections. The limit for that server, over all files, goes down to what it was serving,
   no new request is sent before the time `Retry-After` names in seconds (else a growing wait; a date is not read), and

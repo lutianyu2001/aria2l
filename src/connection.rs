@@ -27,6 +27,8 @@ pub enum Event {
     /// The answer has been read to its end.
     Finished(u64),
     Failed(u64, Error),
+    /// The server's certificate is not one to trust, which asking again does not change.
+    Untrusted(u64, Error),
     /// The file could not be written.
     Broken(u64, Error),
     Saved(u64, Result<(), Error>),
@@ -185,6 +187,17 @@ impl Control {
     }
 }
 
+/// Whether a server was refused for its certificate.
+fn is_untrusted(e: &ureq::Error) -> bool {
+    let tls = match e {
+        ureq::Error::Rustls(e) => Some(e),
+        // The handshake runs as the first data is sent, whose errors are those of a socket.
+        ureq::Error::Io(e) => e.get_ref().and_then(|e| e.downcast_ref()),
+        _ => None,
+    };
+    matches!(tls, Some(rustls::Error::InvalidCertificate(_)))
+}
+
 fn read(body: &mut impl Read, data: &mut [u8]) -> Result<usize, Error> {
     loop {
         match body.read(data) {
@@ -232,7 +245,13 @@ impl Job {
             };
             request = request.header(header::RANGE, range);
         }
-        let answer = request.call().map_err(|e| Error::network(&e))?;
+        let answer = match request.call() {
+            Ok(answer) => answer,
+            Err(e) if is_untrusted(&e) => {
+                return Ok(Some(Event::Untrusted(self.id, Error::network(&e))));
+            }
+            Err(e) => return Err(Error::network(&e)),
+        };
         let mut head = Answer::new(answer.status().as_u16(), answer.headers());
         head.moved = Some(answer.get_uri().clone()).filter(|u| *u != self.uri);
         let covered = match head.range {

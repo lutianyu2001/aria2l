@@ -559,6 +559,22 @@ impl Session {
                     self.lose(c, error, now);
                 }
             }
+            Message::Untrusted(c, error) => {
+                let Some(connection) = self.connections.get(&c) else {
+                    return;
+                };
+                let (id, source) = (connection.download, connection.source);
+                let direct = connection.direct;
+                self.retire(c, now);
+                let d = self.downloads.get_mut(&id).unwrap();
+                d.trouble = Some(error);
+                let s = &mut d.sources[source];
+                match direct {
+                    // The address given may lead elsewhere by now.
+                    true => s.moved = None,
+                    false => s.dead = Some(Dead::Failed),
+                }
+            }
             Message::Broken(c, error) => {
                 if let Some(connection) = self.connections.get(&c) {
                     self.broken(connection.download, error);
