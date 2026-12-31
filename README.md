@@ -85,7 +85,10 @@ cargo test --features capi
 
 ## Compatibility
 
-Tested on Linux on x86-64, static musl programs included.
+Tested on:
+
+- Linux on x86-64, static musl programs included
+- macOS 15 on Apple silicon
 
 ## Disclaimer
 
