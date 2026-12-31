@@ -45,9 +45,23 @@ fn main() -> Result<(), aria2l::Error> {
 
 To stop, call `session.shutdown(false)`. To go on, add the same address with the same options again.
 
-For C, build this repository with `cargo build --release --features capi`, include [`aria2l.h`](include/aria2l.h) and
-link `target/release/libaria2l.a`.
-On Windows, link also `bcrypt`, `crypt32`, `ntdll`, `synchronization`, `userenv` and `ws2_32`.
+For C and C++, build the library in this repository, include [`aria2l.h`](include/aria2l.h) and link
+`target/release/libaria2l.a` and `-lm`:
+
+```bash
+cargo rustc --release --features capi --lib --crate-type staticlib
+```
+
+On Windows, link instead of `-lm` the libraries `bcrypt`, `crypt32`, `ntdll`, `synchronization`, `userenv` and `ws2_32`.
+
+For a static program on Linux, use a compiler made for musl, such as Alpine's, and name the library after your files:
+
+```bash
+rustup target add x86_64-unknown-linux-musl
+cargo rustc --release --features capi --lib --crate-type staticlib --target x86_64-unknown-linux-musl
+g++ -static -s -Wl,--gc-sections -I include <PROGRAM>.cpp \
+    target/x86_64-unknown-linux-musl/release/libaria2l.a -o <PROGRAM>
+```
 
 ## Options
 
