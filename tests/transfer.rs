@@ -933,6 +933,37 @@ fn a_certificate_that_is_not_trusted_is_refused_once() {
 }
 
 #[test]
+fn a_server_that_does_not_answer_is_left_for_another() {
+    let body = content(44, 1000);
+    let answer = body.clone();
+    let silent = Server::new(move |r| Reply::good(r, &answer).wait(20_000));
+    let good = Server::file(&body);
+    let dir = Dir::new();
+    let patient = [("timeout", "50")];
+    let mut session = session(&dir, &patient);
+    for n in 0..10 {
+        let path = format!("/{n}");
+        let uris = [silent.url(&path), good.url(&path)];
+        session
+            .add_uri(&uris.each_ref().map(String::as_str), &[], None)
+            .unwrap();
+    }
+    let start = Instant::now();
+    run(&mut session);
+    let time = start.elapsed();
+    assert_eq!(session.finish(), 0);
+    assert_eq!(dir.names().len(), 10);
+    // The first files wait for it, and those after them know better.
+    assert!(time < Duration::from_secs(8), "{time:?}");
+
+    // One that is alone gets all the time it needs.
+    let answer = body.clone();
+    let slow = Server::new(move |r| Reply::good(r, &answer).wait(4_000));
+    fetch_right(&Dir::new(), &patient, &[&slow.url("/a")], &body);
+    assert_eq!(slow.requests().len(), 1);
+}
+
+#[test]
 fn proxies_for_http_and_https() {
     let body = content(42, 1000);
     let answer = body.clone();

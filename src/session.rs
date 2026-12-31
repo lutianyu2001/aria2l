@@ -32,6 +32,8 @@ const ONCE: Duration = Duration::from_millis(250);
 const SAVE_EVERY: Duration = Duration::from_secs(3);
 /// A connection without data for this long counts as silent when parts are planned.
 const SILENT: Duration = Duration::from_secs(2);
+/// A server that has not answered the first request for a file after this long is left for another.
+const UNANSWERED: Duration = Duration::from_secs(3);
 /// A connection this many times slower than the others, for `SLOW_TIME`, is replaced.
 const SLOW_FACTOR: f64 = 10.0;
 const SLOW_TIME: Duration = Duration::from_secs(10);
@@ -1200,8 +1202,40 @@ impl Session {
             if !limited {
                 self.replace_slow(id, now);
             }
+            self.replace_unanswered(id, now);
             self.save(id, now);
         }
+    }
+
+    /// Asks another server when the one asked for the length does not answer: until it is known
+    /// nothing else can begin, and a server that is down says nothing until the time is out.
+    fn replace_unanswered(&mut self, id: u64, now: Instant) {
+        let d = &self.downloads[&id];
+        let (None, Alone::No, &[c]) = (d.parts.length(), d.alone, &d.connections[..]) else {
+            return;
+        };
+        let connection = &self.connections[&c];
+        let (source, sent) = (connection.source, connection.sent);
+        if connection.answered.is_some() || now.saturating_duration_since(sent) < UNANSWERED {
+            return;
+        }
+        let mut others = d.sources.iter().enumerate().filter(|(i, s)| {
+            *i != source && s.dead.is_none() && s.failures + s.not_found == 0 && s.retry_at <= now
+        });
+        let hosts = &mut self.hosts;
+        let ready = others.any(|(_, s)| match hosts.get_mut(&s.host()) {
+            Some(host) => host.failures == 0 && host.room(now) > 0,
+            None => true,
+        });
+        if !ready {
+            return;
+        }
+        if let Some(host) = self.hosts.get_mut(&connection.host) {
+            host.failed(sent, now);
+        }
+        self.retire(c, now);
+        let d = self.downloads.get_mut(&id).unwrap();
+        d.sources[source].retry_at = now + SLOW_WAIT;
     }
 
     fn replace_slow(&mut self, id: u64, now: Instant) {

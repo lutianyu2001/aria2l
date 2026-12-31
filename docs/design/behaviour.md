@@ -124,6 +124,9 @@ While a speed limit is set, parts are cut by size alone, since how fast a connec
   failed too often in a row is not asked again for this file. A connection that brought a good amount of data, from a
   server that gives parts, starts the count anew. The download fails when no server is left.
 - A server whose certificate is not trusted is not asked again for this file: asking again does not change it.
+- A server that has not answered the first request for a file after three seconds is left for another that is not in
+  trouble, if there is one, and is not asked for this file again for `SLOW_WAIT`. Nothing else of the file can begin
+  before its length is known, and a server that is down shows it only when `connect-timeout` is over.
 - 404 and 410 move on to the next server at once.
 - 429 and 503 mean too many connections. The limit for that server, over all files, goes down to what it was serving,
   no new request is sent before the time `Retry-After` names in seconds (else a growing wait; a date is not read), and
@@ -197,6 +200,7 @@ While a speed limit is set, parts are cut by size alone, since how fast a connec
 | `SMALLEST_PART` | 256 KiB | the smallest part; also the amount of data that starts the count of failures anew |
 | `MIN_GAIN` | 1 s | what a cut below `min-split-size` has to save |
 | `SILENT` | 2 s | without data for this long, a connection counts as silent when parts are planned |
+| `UNANSWERED` | 3 s | how long the first request for a file waits before another server is asked |
 | `SLOW_FACTOR`, `SLOW_TIME` | 10, 10 s | how much slower than others, and for how long, before a connection is replaced |
 | `SLOW_WAIT` | 30 s | how long a slow server is then left alone if there is another |
 | `MOST_RESTARTS` | 3 | how often a file that changes at its only server is started again |
