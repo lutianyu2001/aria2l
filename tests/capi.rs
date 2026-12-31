@@ -45,8 +45,15 @@ const TOOLS: Tools = Tools {
 };
 #[cfg(windows)]
 const WINDOWS: &[&str] = &[
+    // Rust uses the runtime library in a DLL, while `clang` links the static one unless told not to.
     #[cfg(target_env = "msvc")]
     "-fms-runtime-lib=dll",
+    #[cfg(target_env = "msvc")]
+    "-Wl,-nodefaultlib:libcmt",
+    // The standard library refuses a `clang` older than the one it was made for.
+    #[cfg(target_env = "msvc")]
+    "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH",
+    "-ladvapi32",
     "-lbcrypt",
     "-lcrypt32",
     "-lntdll",
