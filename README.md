@@ -1,6 +1,9 @@
 # aria2l
 
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
+[![Release](https://img.shields.io/github/v/release/lutianyu2001/aria2l?label=Release)](https://github.com/lutianyu2001/aria2l/releases)
+[![Crates.io Version](https://img.shields.io/crates/v/aria2l?label=Crates.io)](https://crates.io/crates/aria2l)<br>
+[![CI](https://github.com/lutianyu2001/aria2l/actions/workflows/ci.yml/badge.svg)](https://github.com/lutianyu2001/aria2l/actions/workflows/ci.yml)
 
 A small Rust library that downloads many files at once over HTTP and HTTPS, each from several servers and in several
 parts. It goes on where it was stopped, and can be used from C.
