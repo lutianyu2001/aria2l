@@ -288,3 +288,38 @@ fn a_full_disk_ends_every_download_on_it_at_once() {
     assert!(text.contains("finish 9"), "{text}");
     assert!(text.contains("took 0") || text.contains("took 1"), "{text}");
 }
+
+#[test]
+#[cfg(windows)]
+fn a_full_disk_ends_every_download_on_it_at_once() {
+    const HUGE: u64 = 8 << 40;
+    let dir = Dir::new();
+    let probe = std::fs::File::create(dir.0.join("probe")).unwrap();
+    if probe.set_len(HUGE).is_ok() {
+        eprintln!("skipped: the disk takes a file of 8 TiB");
+        return;
+    }
+    let body = content(12, 1000);
+    let server = Server::new(move |r| match r.path.as_str() {
+        "/huge" => Reply {
+            status: 206,
+            length: Some(HUGE as usize),
+            ..Reply::whole(&body)
+        }
+        .header("Content-Range", &format!("bytes 0-{}/{HUGE}", HUGE - 1)),
+        _ => Reply::good(r, &body),
+    });
+    let mut session = session(&dir, &[("max-concurrent-downloads", "1")]);
+    // The last one is for a disk that is not there: the full one does not end it.
+    let ids = [("/huge", "."), ("/a", "."), ("/b", "other")].map(|(path, sub)| {
+        let to = match sub {
+            "other" => "B:\\not there".into(),
+            sub => dir.0.join(sub),
+        };
+        let own = [("dir", to.to_str().unwrap())];
+        session.add_uri(&[&server.url(path)], &own, None).unwrap()
+    });
+    run(&mut session);
+    let codes = ids.map(|id| code(&session.download_handle(id).unwrap()));
+    assert_eq!(codes, [9, 9, 1]);
+}

@@ -473,16 +473,34 @@ impl Store {
 
 /// Tells file systems apart, also for a file that is not there yet.
 pub fn file_system(path: &Path) -> u64 {
+    let full = std::path::absolute(path).unwrap_or_else(|_| path.into());
     #[cfg(unix)]
     {
-        let full = std::path::absolute(path).unwrap_or_else(|_| path.into());
         let there = full.ancestors().find_map(|dir| fs::metadata(dir).ok());
         there.map_or(0, |m| std::os::unix::fs::MetadataExt::dev(&m))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        let _ = path;
-        0
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        use std::path::Prefix::{Disk, UNC, VerbatimDisk, VerbatimUNC};
+        // The path that links to other disks lead to. A disk without a letter, mounted in a
+        // folder, passes for the one that folder is on.
+        let there = full.ancestors().find_map(|dir| fs::canonicalize(dir).ok());
+        let there = there.unwrap_or(full);
+        let mut hash = DefaultHasher::new();
+        if let Some(Component::Prefix(prefix)) = there.components().next() {
+            match prefix.kind() {
+                Disk(letter) | VerbatimDisk(letter) => {
+                    letter.to_ascii_uppercase().hash(&mut hash);
+                }
+                UNC(server, share) | VerbatimUNC(server, share) => {
+                    server.to_ascii_lowercase().hash(&mut hash);
+                    share.to_ascii_lowercase().hash(&mut hash);
+                }
+                other => other.hash(&mut hash),
+            }
+        }
+        hash.finish()
     }
 }
 
@@ -533,6 +551,19 @@ mod tests {
         for name in ["a b.c", ".a", "null", "COM", "COM0", "COM10", "x.nul", "é"] {
             assert_eq!(windows_name(name), name);
         }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn disks_and_paths_are_told_apart() {
+        let disk = |path: &str| file_system(path.as_ref());
+        for same in ["c:/not/there", r"\\?\C:\", r"C:\Windows"] {
+            assert_eq!(disk(r"C:\"), disk(same), "{same}");
+        }
+        assert_ne!(disk(r"C:\"), disk(r"B:\not there"));
+        let same = |a: &str, b: &str| same_path(a.as_ref(), b.as_ref());
+        assert!(same(r"C:\x\É", "c:/X/é"));
+        assert!(!same(r"C:\x\a", r"C:\x\b"));
     }
 
     #[test]

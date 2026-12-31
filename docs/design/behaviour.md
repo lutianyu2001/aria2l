@@ -167,7 +167,9 @@ While a speed limit is set, parts are cut by size alone, since how fast a connec
   claim parts that are gone.
 - To go on, the length and the identification have to be the ones noted. Without a checksum, a server that had an
   identification noted has to show that first, before any other is asked. Otherwise the file starts from the beginning.
-- A full disk is an error at once, for all files on it, those that wait included, and nothing is tried again.
+- A full disk is an error at once, for all files on it, those that wait included, and nothing is tried again. On
+  Windows disks are told apart by the letter or the network share that a directory leads to. One without a letter,
+  mounted in a folder, passes for the disk that folder is on.
 
 ## Limits
 
