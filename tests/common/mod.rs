@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -28,6 +28,12 @@ pub fn content(seed: u64, length: usize) -> Arc<Vec<u8>> {
     }
     data.truncate(length);
     Arc::new(data)
+}
+
+/// The project's directory, or the one that takes its place where the tests were not built.
+pub fn root() -> PathBuf {
+    let here = std::env::var_os("CARGO_MANIFEST_DIR");
+    here.map_or(env!("CARGO_MANIFEST_DIR").into(), PathBuf::from)
 }
 
 #[derive(Debug, Clone)]
@@ -189,7 +195,7 @@ impl Server {
     pub fn tls(answer: impl Fn(&Request) -> Reply + Send + Sync + 'static) -> Server {
         use rustls::pki_types::pem::PemObject;
         use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+        let data = root().join("tests/data");
         let certificate = CertificateDer::from_pem_file(data.join("server.pem")).unwrap();
         let key = PrivateKeyDer::from_pem_file(data.join("server.key")).unwrap();
         #[allow(deprecated)]
@@ -394,7 +400,8 @@ fn tunnel(
     mut to: impl Write,
     tcp: &TcpStream,
 ) -> io::Result<()> {
-    let mut other = TcpStream::connect(address)?;
+    // Nobody listens at the other address of `localhost`, which Windows notes after two seconds.
+    let mut other = TcpStream::connect(address.replace("localhost", "127.0.0.1"))?;
     to.write_all(b"HTTP/1.1 200 Connected\r\n\r\n")?;
     let (mut back, mut client) = (other.try_clone()?, tcp.try_clone()?);
     thread::spawn(move || {
@@ -412,7 +419,9 @@ impl Dir {
     pub fn new() -> Dir {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let name = format!("{}-{}", std::process::id(), NEXT.fetch_add(1, SeqCst));
-        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        let here = std::env::var_os("CARGO_TARGET_TMPDIR");
+        let dir = here.map_or(env!("CARGO_TARGET_TMPDIR").into(), PathBuf::from);
+        let dir = dir.join(name);
         std::fs::create_dir_all(&dir).unwrap();
         Dir(dir)
     }

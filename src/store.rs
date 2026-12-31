@@ -493,9 +493,11 @@ mod tests {
 
     /// A new file of 100 bytes, in a directory of its own.
     fn store(name: &str) -> (Options, Store) {
-        let tmp = concat!(env!("CARGO_MANIFEST_DIR"), "/target/tmp");
+        let root = std::env::var_os("CARGO_MANIFEST_DIR");
+        let root = root.map_or(env!("CARGO_MANIFEST_DIR").into(), PathBuf::from);
+        let own = format!("target/tmp/store-{}-{name}", std::process::id());
         let options = Options {
-            dir: Path::new(tmp).join(format!("store-{}-{name}", std::process::id())),
+            dir: root.join(own),
             ..Options::default()
         };
         let target = Target::choose(&options, "http://h/a", |_| false).unwrap();
@@ -533,6 +535,7 @@ mod tests {
         let late = found(&options);
         store.save(&store.snapshot(received(0..5))).unwrap();
         let next = found(&options);
+        drop(store);
         fs::remove_dir_all(options.dir).unwrap();
         assert_eq!((late, next), (None, Some(received(0..5))));
     }
@@ -553,6 +556,7 @@ mod tests {
             let mode = std::os::unix::fs::PermissionsExt::mode(&mode);
             assert_eq!(mode & 0o777, 0o600);
         }
+        drop(store);
         fs::remove_dir_all(options.dir).unwrap();
         assert_eq!(last, Some(received(0..60)));
     }

@@ -7,6 +7,12 @@
 #include <stdio.h>
 #include <string.h>
 
+#ifdef _WIN32
+#define SEPARATOR "\\"
+#else
+#define SEPARATOR "/"
+#endif
+
 #define CHECK(test)                                                                    \
     do {                                                                               \
         if (!(test)) {                                                                 \
@@ -64,7 +70,7 @@ int main(int argc, char **argv)
     CHECK(aria2l_download(session, right, &info) == 0);
     CHECK(info.status == ARIA2L_COMPLETE && info.error_code == 0);
     CHECK(info.completed_length == info.total_length && info.total_length == 100000);
-    CHECK(info.error_message[0] == 0 && strstr(info.path, "/right") != NULL);
+    CHECK(info.error_message[0] == 0 && strstr(info.path, SEPARATOR "right") != NULL);
     CHECK(aria2l_download(session, missing, &info) == 0);
     CHECK(info.status == ARIA2L_ERROR && info.error_code == 3);
     CHECK(info.error_message[0] != 0);

@@ -7,19 +7,38 @@
 
 mod common;
 
-use std::path::Path;
 use std::process::{Command, Stdio};
 
 use common::*;
 
+/// The static library's name, a C compiler, and what a program is linked with besides.
+#[cfg(not(windows))]
+const LINKED: (&str, &str, &[&str]) = ("libaria2l.a", "cc", &["-lpthread", "-ldl", "-lm"]);
+#[cfg(all(windows, not(target_env = "msvc")))]
+const LINKED: (&str, &str, &[&str]) = ("libaria2l.a", "gcc", WINDOWS);
+#[cfg(target_env = "msvc")]
+const LINKED: (&str, &str, &[&str]) = ("aria2l.lib", "clang", WINDOWS);
+#[cfg(windows)]
+const WINDOWS: &[&str] = &[
+    #[cfg(target_env = "msvc")]
+    "-fms-runtime-lib=dll",
+    "-lbcrypt",
+    "-lcrypt32",
+    "-lntdll",
+    "-lsynchronization",
+    "-luserenv",
+    "-lws2_32",
+];
+
 #[test]
 fn a_c_program_downloads() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = root();
     let dir = Dir::new();
     let program = dir.0.join("capi");
     // Built apart, since where Cargo leaves the library for a test differs between versions.
     let target = root.join("target/capi-test");
-    let build = Command::new(env!("CARGO"))
+    let cargo = std::env::var_os("CARGO").unwrap_or(env!("CARGO").into());
+    let build = Command::new(cargo)
         .args(["build", "--features", "capi", "--manifest-path"])
         .arg(root.join("Cargo.toml"))
         .env("CARGO_TARGET_DIR", &target)
@@ -31,8 +50,9 @@ fn a_c_program_downloads() {
         "{}",
         String::from_utf8_lossy(&build.stderr)
     );
-    let library = target.join("debug/libaria2l.a");
-    let compiler = std::env::var("CC").unwrap_or("cc".into());
+    let (library, compiler, libraries) = LINKED;
+    let library = target.join("debug").join(library);
+    let compiler = std::env::var("CC").unwrap_or(compiler.into());
     let built = Command::new(compiler)
         .args(["-std=c99", "-Wall", "-Wextra", "-Werror", "-o"])
         .arg(&program)
@@ -40,7 +60,7 @@ fn a_c_program_downloads() {
         .arg("-I")
         .arg(root.join("include"))
         .arg(&library)
-        .args(["-lpthread", "-ldl", "-lm"])
+        .args(libraries)
         .stdin(Stdio::null())
         .output()
         .unwrap();
@@ -64,6 +84,6 @@ fn a_c_program_downloads() {
         .unwrap();
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{text}");
-    assert_eq!(text, "fine\n");
+    assert_eq!(text.trim_end(), "fine");
     assert!(dir.read("right") == *body);
 }

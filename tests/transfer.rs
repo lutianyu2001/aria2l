@@ -887,8 +887,8 @@ fn https_with_a_certificate_that_is_checked() {
     let answer = body.clone();
     let server = Server::tls(move |r| Reply::good(r, &answer).speed(8 * MB));
     let url = format!("https://localhost:{}/a", server.port);
-    let ca = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/ca.pem");
-    let options = [&PARTS[..], &[("ca-certificate", ca)]].concat();
+    let ca = root().join("tests/data/ca.pem");
+    let options = [&PARTS[..], &[("ca-certificate", ca.to_str().unwrap())]].concat();
     fetch_right(&Dir::new(), &options, &[&url], &body);
     assert!(server.requests().len() >= 4);
     let before = server.requests().len();
