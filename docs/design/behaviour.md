@@ -73,7 +73,10 @@ library's own.
 
 The system's certificates are read from the file in `SSL_CERT_FILE`, else from the first of the files in which Linux
 distributions and macOS keep them. The library brings none of its own, which would age with it; where no such file
-exists, HTTPS needs `ca-certificate`.
+exists, HTTPS needs `ca-certificate`. On Windows, unless `SSL_CERT_FILE` or `ca-certificate` names a file, Windows
+itself checks the server: its store holds only some of the authorities it trusts, and it fetches others when a server
+needs them, so a copy of the store would refuse good servers. It also asks whether the certificate was revoked, which
+can take up to ten seconds; no answer counts as good.
 
 ## Threads
 

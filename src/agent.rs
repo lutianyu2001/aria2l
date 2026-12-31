@@ -16,7 +16,11 @@ use crate::options::Net;
 /// How many connections without a request are kept for the next one.
 const IDLE_CONNECTIONS: usize = 64;
 
-/// Where systems keep the certificates they trust, all in one file.
+/// Where systems keep the certificates they trust, all in one file. Windows has no such file, and
+/// anybody could put one at these places there.
+#[cfg(windows)]
+const SYSTEM_CERTIFICATES: [&str; 0] = [];
+#[cfg(not(windows))]
 const SYSTEM_CERTIFICATES: [&str; 5] = [
     "/etc/ssl/certs/ca-certificates.crt",
     "/etc/pki/tls/certs/ca-bundle.crt",
@@ -34,13 +38,18 @@ pub fn certificates(file: &Path) -> Option<Vec<Certificate<'static>>> {
     Some(items.collect())
 }
 
-fn system_certificates() -> Vec<Certificate<'static>> {
+fn system_certificates() -> RootCerts {
     let named = std::env::var("SSL_CERT_FILE").ok();
     let files = named.iter().map(String::as_str).chain(SYSTEM_CERTIFICATES);
-    files
+    let found = files
         .filter_map(|file| certificates(file.as_ref()))
-        .find(|c| !c.is_empty())
-        .unwrap_or_default()
+        .find(|c| !c.is_empty());
+    match found {
+        // Windows checks servers itself: its store holds only some of the authorities it trusts,
+        // and it fetches others when a server needs them.
+        None if cfg!(windows) => RootCerts::PlatformVerifier,
+        found => RootCerts::Specific(Arc::new(found.unwrap_or_default())),
+    }
 }
 
 /// Whether the proxy is one that can be spoken to: SOCKS is not built in.
@@ -85,13 +94,13 @@ pub fn build(net: &Net, scheme: &str) -> Result<Agent, Error> {
     #[allow(deprecated)]
     let provider = rustls::crypto::ring::default_provider();
     let certificates = match &net.ca_certificate {
-        Some(file) => certificates(file).unwrap_or_default(),
+        Some(file) => RootCerts::Specific(Arc::new(certificates(file).unwrap_or_default())),
         None => system_certificates(),
     };
     let tls = TlsConfig::builder()
         .unversioned_rustls_crypto_provider(Arc::new(provider))
         .disable_verification(!net.check_certificate)
-        .root_certs(RootCerts::Specific(Arc::new(certificates)))
+        .root_certs(certificates)
         .build();
     let config = Agent::config_builder()
         .tls_config(tls)
