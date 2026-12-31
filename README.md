@@ -7,6 +7,7 @@
 
 A small Rust library that downloads many files at once over HTTP and HTTPS, each from several servers and in several
 parts. It goes on where it was stopped, and can be used from C.
+[It is as fast as Aria2 Next or faster in 12 of 15 tests.](docs/benchmark.md)
 
 The *l* in aria2l stands for both *library* and *lite*: its functions and options follow those of libaria2, without
 BitTorrent, Metalink and FTP.
@@ -52,7 +53,8 @@ For C and C++, build the library in this repository, include [`aria2l.h`](includ
 cargo rustc --release --features capi --lib --crate-type staticlib
 ```
 
-On Windows, link instead of `-lm` the libraries `bcrypt`, `crypt32`, `ntdll`, `synchronization`, `userenv` and `ws2_32`.
+On Windows, link instead of `-lm` the libraries `advapi32`, `bcrypt`, `crypt32`, `ntdll`, `synchronization`, `userenv`
+and `ws2_32`.
 
 For a static program on Linux, use a compiler made for musl, such as Alpine's, and name the library after your files:
 
