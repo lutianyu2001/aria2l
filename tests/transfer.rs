@@ -969,7 +969,8 @@ fn a_certificate_that_is_not_trusted_is_refused_once() {
     let mut session = session(&dir, &[]);
     let mut ids = Vec::new();
     for n in 0..20 {
-        let bad = format!("https://localhost:{}/{n}", secure.port);
+        // Not `localhost`, whose other address Windows tries for two seconds first.
+        let bad = format!("https://127.0.0.1:{}/{n}", secure.port);
         let good = server.url(&format!("/{n}"));
         let uris = [bad.as_str(), good.as_str()];
         ids.push(session.add_uri(&uris[..1 + n % 2], &[], None).unwrap());
