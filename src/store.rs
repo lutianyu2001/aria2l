@@ -207,6 +207,9 @@ impl Target {
 #[derive(Debug)]
 pub struct Store {
     file: File,
+    /// Held while data is written. File systems let one write at a file at a time, and threads
+    /// that wait for that in the kernel keep their processors busy; here they sleep.
+    writing: Mutex<()>,
     target: Target,
     /// How many snapshots were taken.
     taken: AtomicU64,
@@ -298,6 +301,7 @@ impl Store {
         }
         let store = Store {
             file,
+            writing: Mutex::default(),
             target,
             taken: AtomicU64::new(0),
             saving: Mutex::default(),
@@ -313,6 +317,7 @@ impl Store {
     }
 
     pub fn write(&self, data: &[u8], at: u64) -> Result<(), Error> {
+        let _turn = self.writing.lock().unwrap();
         write_at(&self.file, data, at).map_err(|e| self.error(&e))
     }
 

@@ -79,7 +79,8 @@ exists, HTTPS needs `ca-certificate`.
 
 One thread decides, the one that calls `run`: it holds the queue, the parts and the state of each server, and nothing
 else changes them. Each connection has a thread that sends one request, reads its answer, writes what it reads into the
-file at its place, and reports. It writes only once the deciding thread has looked at the head of the answer. Checking
+file at its place, and reports. Connections of one file write in turn, since file systems let one write at a file at a
+time, and threads waiting for that in the kernel would keep processors busy. A connection writes only once the deciding thread has looked at the head of the answer. Checking
 and flushing files is done on threads of their own. There is no asynchronous runtime: the number of connections is
 small, and threads keep the library and what it depends on small.
 
