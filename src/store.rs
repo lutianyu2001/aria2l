@@ -9,6 +9,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256, Sha512};
 
@@ -20,6 +21,8 @@ const STATE_SUFFIX: &str = ".aria2l";
 const STATE_HEAD: &str = "aria2l\t1";
 /// How many other names are tried for a file whose name is taken.
 const MOST_NAMES: u32 = 9999;
+/// How long another program may keep a file from being renamed or removed on Windows.
+const PATIENCE: Duration = Duration::from_secs(1);
 
 /// What the state file holds.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -215,7 +218,7 @@ impl Target {
             size.is_some_and(|size| s.parts.last().is_none_or(|p| p.end <= size))
                 && options.expected_length.is_none_or(|l| l == s.length)
         };
-        let saved = fs::read_to_string(&state)
+        let saved = patiently(|| fs::read_to_string(&state))
             .ok()
             .and_then(|text| State::read(&text))
             .filter(fits);
@@ -302,7 +305,27 @@ fn read_at(file: &File, data: &mut [u8], at: u64) -> io::Result<usize> {
     std::os::windows::fs::FileExt::seek_read(file, data, at)
 }
 
-/// Creates a file that only its owner can read, since addresses can hold passwords.
+/// Repeats what Windows refuses while another program has the file open: a virus scanner or an
+/// indexer opens a file right after it was written, and lets go of it soon.
+fn patiently<T>(mut work: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let until = Instant::now() + PATIENCE;
+    loop {
+        match work() {
+            // Access denied, or in use by another program.
+            Err(e)
+                if cfg!(windows)
+                    && matches!(e.raw_os_error(), Some(5 | 32))
+                    && Instant::now() < until =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            result => return result,
+        }
+    }
+}
+
+/// Creates a file that only its owner can read, since addresses can hold passwords. On Windows
+/// it is open to whoever the directory is open to.
 fn create_private(path: &Path) -> io::Result<File> {
     // One that a killed run left would keep the permissions it has.
     match fs::remove_file(path) {
@@ -370,7 +393,7 @@ impl Store {
     }
 
     fn forget(&self) -> Result<(), Error> {
-        match fs::remove_file(&self.target.state) {
+        match patiently(|| fs::remove_file(&self.target.state)) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(self.error(&e)),
             _ => Ok(()),
         }
@@ -397,10 +420,10 @@ impl Store {
                 None => Ok(()),
             })
             .and_then(|()| {
-                let mut file = create_private(&new)?;
+                let mut file = patiently(|| create_private(&new))?;
                 io::Write::write_all(&mut file, snapshot.state.write().as_bytes())?;
                 file.sync_data()?;
-                fs::rename(&new, path)
+                patiently(|| fs::rename(&new, path))
             })
             .map_err(|e| {
                 let _ = fs::remove_file(&new);
@@ -448,7 +471,7 @@ impl Store {
                 let message = format!("{} is there already", path.display());
                 return Err(Error::new(Code::FileExists, message));
             }
-            fs::rename(part, path).map_err(|e| self.error(&e))?;
+            patiently(|| fs::rename(part, path)).map_err(|e| self.error(&e))?;
         }
         saving.closed = true;
         self.forget()?;
@@ -467,7 +490,7 @@ impl Store {
     pub fn remove(&self) {
         self.close();
         let _ = self.forget();
-        let _ = fs::remove_file(&self.target.part);
+        let _ = patiently(|| fs::remove_file(&self.target.part));
     }
 }
 
@@ -649,6 +672,30 @@ mod tests {
             let mode = std::os::unix::fs::PermissionsExt::mode(&mode);
             assert_eq!(mode & 0o777, 0o600);
         }
+        drop(store);
+        fs::remove_dir_all(options.dir).unwrap();
+        assert_eq!(last, Some(received(0..60)));
+    }
+
+    /// As a virus scanner does: it opens the file for a moment and lets nobody replace it.
+    #[test]
+    #[cfg(windows)]
+    fn a_state_that_another_program_reads_is_replaced_soon() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (options, store) = store("scanned");
+        store.save(&store.snapshot(received(0..10))).unwrap();
+        let scanned = [&store.target.state, &store.target.part].map(|path| {
+            let mut options = OpenOptions::new();
+            // It shares reading and writing, but not removing.
+            options.read(true).share_mode(3).open(path).unwrap()
+        });
+        let scanner = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(scanned);
+        });
+        store.save(&store.snapshot(received(0..60))).unwrap();
+        let last = found(&options);
+        scanner.join().unwrap();
         drop(store);
         fs::remove_dir_all(options.dir).unwrap();
         assert_eq!(last, Some(received(0..60)));

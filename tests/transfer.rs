@@ -653,6 +653,36 @@ fn names_that_windows_does_not_keep() {
     }
 }
 
+/// A program just downloaded can be run only when nothing has it open for writing.
+#[test]
+#[cfg(windows)]
+fn a_complete_file_is_no_longer_open() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let body = content(45, 100_000);
+    let server = Server::file(&body);
+    let dir = Dir::new();
+    let options = [("max-concurrent-downloads", "16")];
+    let mut session = session(&dir, &options);
+    let mut left: Vec<DownloadId> = (0..200)
+        .map(|n| session.add_uri(&[&server.url(&format!("/{n}"))], &[], None))
+        .map(Result::unwrap)
+        .collect();
+    while !left.is_empty() {
+        session.run(RunMode::Once);
+        left.retain(|&id| {
+            let download = session.download_handle(id).unwrap();
+            if download.status != Status::Complete {
+                assert_eq!(download.error.map(|e| e.message), None);
+                return true;
+            }
+            let mut alone = std::fs::OpenOptions::new();
+            alone.read(true).share_mode(0);
+            alone.open(download.path.unwrap()).unwrap();
+            false
+        });
+    }
+}
+
 #[test]
 fn a_file_that_is_there() {
     let body = content(31, 1000);

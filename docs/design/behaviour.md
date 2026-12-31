@@ -161,7 +161,8 @@ While a speed limit is set, parts are cut by size alone, since how fast a connec
 - Progress is kept in a small text file for each download: the URIs as they were given, with a password if they have
   one, the length, what identifies the file at each server, and which parts are written. It is written every few
   seconds and at a stop, to a new file that then takes the old one's place, and lists only what was written to the
-  disk before. On Unix only its owner can read it (mode 0600). It goes when the file is finished.
+  disk before. On Unix only its owner can read it (mode 0600); on Windows it can be read by whoever can read its
+  directory. It goes when the file is finished.
 - Progress is noted by the deciding thread and written by another, which can come late. So each note has a number, and
   one is dropped when a newer one is written already, or when the file was started again after it was taken: it would
   claim parts that are gone.
@@ -170,6 +171,10 @@ While a speed limit is set, parts are cut by size alone, since how fast a connec
 - A full disk is an error at once, for all files on it, those that wait included, and nothing is tried again. On
   Windows disks are told apart by the letter or the network share that a directory leads to. One without a letter,
   mounted in a folder, passes for the disk that folder is on.
+- Windows refuses to rename or remove a file that another program has open, as virus scanners do for a moment with
+  every new file. So both are tried again for a second. A finished file is closed before its download is reported
+  complete, since Windows runs no program that is still open for writing. An unfinished file is locked, which on
+  Windows keeps other programs from reading it too.
 
 ## Limits
 
@@ -222,3 +227,4 @@ While a speed limit is set, parts are cut by size alone, since how fast a connec
 | `BUFFER` | 128 KiB | what a connection reads at once |
 | `IDLE_CONNECTIONS` | 64 | connections kept open for a next request |
 | `MOST_NAMES` | 9999 | names tried for a file whose name is taken |
+| `PATIENCE` | 1 s | how long renaming and removing are tried again on Windows |

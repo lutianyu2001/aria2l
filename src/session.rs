@@ -1154,6 +1154,8 @@ impl Session {
         self.checks += 1;
         self.on_disk(move || {
             let result = store.finish(checksum.as_ref());
+            // Windows runs no program that is still open for writing.
+            drop(store);
             let _ = sender.send(Message::Checked(id, result));
         });
     }
