@@ -7,6 +7,7 @@ use std::time::Duration;
 use ureq::http::{HeaderName, HeaderValue};
 
 use crate::error::{Code, Error, without_login};
+use crate::store::can_be_named;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Checksum {
@@ -198,7 +199,10 @@ impl Options {
         };
         match name {
             "dir" => self.dir = path()?,
-            "out" => self.out = path(),
+            "out" => {
+                let out = path();
+                self.out = out.as_deref().is_none_or(can_be_named).then_some(out)?;
+            }
             "max-concurrent-downloads" => self.max_concurrent = at_least_one(value)?,
             "split" => self.split = at_least_one(value)?,
             "max-connection-per-server" => self.per_server = at_least_one(value)?,
@@ -207,7 +211,9 @@ impl Options {
             "checksum" => self.checksum = Some(checksum(value)?),
             "expected-length" => self.expected_length = Some(number(value)?),
             "incomplete-suffix" => {
-                self.incomplete_suffix = (!value.contains('/')).then(|| value.to_owned())?
+                let fits = !value.contains(std::path::is_separator)
+                    && can_be_named(format!("name{value}").as_ref());
+                self.incomplete_suffix = fits.then(|| value.to_owned())?
             }
             "allow-overwrite" => self.allow_overwrite = flag(value)?,
             "auto-file-renaming" => self.auto_rename = flag(value)?,
@@ -276,6 +282,21 @@ mod tests {
             ("all-proxy", "socks5://127.0.0.1"),
         ] {
             assert!(o.set_all(&[(name, value)]).is_err(), "{name}={value}");
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn names_that_windows_does_not_keep_are_refused() {
+        let set = |name, value| Options::default().set_all(&[(name, value)]).is_ok();
+        for out in ["a:b", "sub/file:b", "C:b", "a.", "sub/nul.txt", "a?"] {
+            assert!(!set("out", out), "{out}");
+        }
+        for out in ["a b", "sub/x.y", r"C:\sub\x", r"..\x"] {
+            assert!(set("out", out), "{out}");
+        }
+        for suffix in [r"\x", ":x", ".", ".part "] {
+            assert!(!set("incomplete-suffix", suffix), "{suffix}");
         }
     }
 

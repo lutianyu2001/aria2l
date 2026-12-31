@@ -6,7 +6,7 @@
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
@@ -133,8 +133,44 @@ pub fn name_from_uri(uri: &str) -> String {
     let name = name.replace(|c: char| c.is_control(), "_");
     match name.as_str() {
         "" | "." | ".." => "index.html".into(),
+        _ if cfg!(windows) => windows_name(&name),
         _ => name,
     }
+}
+
+/// `name` as Windows can keep it. There `c:x` is a file on the disk `c:`, any other colon leads
+/// into a hidden stream of another file, a dot or a space at the end is dropped, and some names
+/// are devices, whatever follows their first dot.
+fn windows_name(name: &str) -> String {
+    let kept = name.trim_end_matches(['.', ' ']);
+    let mut new = kept.replace(['<', '>', ':', '"', '|', '?', '*'], "_");
+    new.extend(name[kept.len()..].chars().map(|_| '_'));
+    let first = new.split('.').next().unwrap_or("").trim_end();
+    let first = first.to_ascii_uppercase();
+    let number = first.strip_prefix("COM").or(first.strip_prefix("LPT"));
+    let numbers = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "¹", "²", "³"];
+    let devices = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"];
+    if devices.contains(&first.as_str()) || number.is_some_and(|n| numbers.contains(&n)) {
+        new.insert(0, '_');
+    }
+    new
+}
+
+/// Whether the system gives a file at `path` the name that stands there.
+pub fn can_be_named(path: &Path) -> bool {
+    let kept = |part| match part {
+        Component::Normal(name) => name.to_str().is_none_or(|n| windows_name(n) == n),
+        // `a:b` is a file on the disk `a:`, in whatever directory is the current one there.
+        Component::Prefix(_) => path.has_root(),
+        _ => true,
+    };
+    !cfg!(windows) || path.components().all(kept)
+}
+
+/// Whether both name one file, as far as the names tell.
+pub fn same_path(a: &Path, b: &Path) -> bool {
+    let lower = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
+    a == b || (cfg!(windows) && lower(a) == lower(b))
 }
 
 impl Target {
@@ -459,7 +495,10 @@ mod tests {
         for (uri, name) in [
             (
                 "http://h/a/gtk%2B-1%3A2.3.tar.gz?x=/y#z",
-                "gtk+-1:2.3.tar.gz",
+                match cfg!(windows) {
+                    true => "gtk+-1_2.3.tar.gz",
+                    false => "gtk+-1:2.3.tar.gz",
+                },
             ),
             ("http://h/a+b", "a+b"),
             ("http://h/100%", "100%"),
@@ -470,6 +509,29 @@ mod tests {
             ("http://h/%2e%2e%2Fpasswd", ".._passwd"),
         ] {
             assert_eq!(name_from_uri(uri), name, "{uri}");
+        }
+    }
+
+    #[test]
+    fn names_are_changed_to_what_windows_keeps() {
+        for (name, kept) in [
+            ("a:b<c>d\"e|f?g*h", "a_b_c_d_e_f_g_h"),
+            ("c:x", "c_x"),
+            ("a.", "a_"),
+            ("a. .", "a___"),
+            ("...", "___"),
+            ("nul", "_nul"),
+            ("Con.tar.gz", "_Con.tar.gz"),
+            ("aux .txt", "_aux .txt"),
+            ("COM1", "_COM1"),
+            ("lpt².x", "_lpt².x"),
+            ("CONIN$", "_CONIN$"),
+        ] {
+            assert_eq!(windows_name(name), kept);
+            assert_eq!(windows_name(kept), kept);
+        }
+        for name in ["a b.c", ".a", "null", "COM", "COM0", "COM10", "x.nul", "é"] {
+            assert_eq!(windows_name(name), name);
         }
     }
 

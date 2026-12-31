@@ -151,6 +151,10 @@ While a speed limit is set, parts are cut by size alone, since how fast a connec
 - When the name is taken, `allow-overwrite` replaces the file; else `auto-file-renaming` appends `.1`, `.2` and so on;
   else it is an error. An unfinished file with its progress beside it is gone on with. Two downloads of one session
   never write the same file, and one that another program is writing is an error.
+- Windows does not keep every name. Where the name comes from the URI, `<>:"|?*` and dots and spaces at the end become
+  `_`, and `_` is put before the name of a device such as `NUL` or `COM1.txt`: `c:x` would leave `dir` for the disk
+  `c:`, and `file:x` would write into a hidden stream of `file`. An `out` or `incomplete-suffix` that would need such a
+  change is refused. Names that differ in case alone are one name there.
 - A wrong checksum is an error, and the file is removed. When several servers had a share in it, it is not known whose
   was wrong. So the file is fetched again from one server alone, one that gave nothing before if there is any, and a
   server that alone gives a wrong file is not asked again. This goes on until the file is right or no server is left.

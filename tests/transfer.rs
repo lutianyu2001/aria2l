@@ -611,16 +611,46 @@ fn names_with_special_characters() {
     ] {
         session.add_uri(&[&server.url(path)], &[], None).unwrap();
     }
+    // Windows has no names with a colon.
+    let colon = if cfg!(windows) { "_" } else { ":" };
+    let out = format!("sub/o u{colon}t+%41");
     session
-        .add_uri(&[&server.url("/y")], &[("out", "sub/o u:t+%41")], None)
+        .add_uri(&[&server.url("/y")], &[("out", &out)], None)
         .unwrap();
     run(&mut session);
     assert_eq!(session.finish(), 0);
-    assert_eq!(
-        dir.names(),
-        ["100%+a:b c", "a_b", "libstdc++-14.2-1:2.pkg", "sub", "é"]
-    );
-    assert!(dir.read("sub/o u:t+%41") == *body);
+    let names = ["100%+a:b c", "a_b", "libstdc++-14.2-1:2.pkg", "sub", "é"];
+    assert_eq!(dir.names(), names.map(|n| n.replace(':', colon)));
+    assert!(dir.read(&out) == *body);
+}
+
+#[test]
+#[cfg(windows)]
+fn names_that_windows_does_not_keep() {
+    let server = Server::new(|r| Reply::good(r, &content(r.path.len() as u64, 1000)));
+    for suffix in ["", ".part"] {
+        let dir = Dir::new();
+        let mut session = session(&dir, &[("incomplete-suffix", suffix)]);
+        let paths = [
+            "/a",
+            "/b/a.",
+            "/c/%61%20",
+            "/1/nul",
+            "/12/Com1.txt",
+            "/123/A",
+        ];
+        for path in paths {
+            session.add_uri(&[&server.url(path)], &[], None).unwrap();
+        }
+        run(&mut session);
+        assert_eq!(session.finish(), 0);
+        let names = ["A.1", "_Com1.txt", "_nul", "a", "a_", "a_.1"];
+        assert_eq!(dir.names(), names);
+        for (name, path) in [("a", 0), ("a_", 1), ("a_.1", 2), ("_nul", 3), ("A.1", 5)] {
+            let body = content(paths[path].len() as u64, 1000);
+            assert!(dir.read(name) == *body, "{name}");
+        }
+    }
 }
 
 #[test]

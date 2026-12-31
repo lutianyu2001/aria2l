@@ -22,7 +22,7 @@ use crate::host::{Host, failed_wait};
 use crate::options::{Net, Options};
 use crate::parts::{Newcomer, OPEN, Parts, SMALLEST_PART, Span, Step};
 use crate::speed::{Meter, Throttle};
-use crate::store::{Finish, Resume, Store, Target, file_system};
+use crate::store::{Finish, Resume, Store, Target, file_system, same_path};
 
 /// How often speeds are measured and waits looked at.
 const TICK: Duration = Duration::from_millis(50);
@@ -1091,8 +1091,8 @@ impl Session {
         if d.store.is_none() {
             let in_use = |path: &std::path::Path| {
                 self.downloads.iter().any(|(&o, d)| {
-                    let same = d.target.as_ref().is_some_and(|t| t.path == path);
-                    o != id && same && !d.is_done()
+                    let same = |t: &Target| same_path(&t.path, path);
+                    o != id && !d.is_done() && d.target.as_ref().is_some_and(same)
                 })
             };
             let target = Target::choose(&d.options, &d.sources[0].uri, in_use)?;
