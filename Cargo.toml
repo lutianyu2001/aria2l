@@ -1,0 +1,29 @@
+[package]
+name = "aria2l"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "Downloads many files at once over HTTP and HTTPS, each from several servers and in several parts"
+license = "Apache-2.0"
+repository = "https://github.com/lutianyu2001/aria2l"
+documentation = "https://docs.rs/aria2l"
+readme = "README.md"
+keywords = ["aria2", "download", "http", "mirror", "resume"]
+categories = ["network-programming", "web-programming::http-client"]
+exclude = ["/.github", "/rust-toolchain.toml"]
+
+[lib]
+crate-type = ["lib", "staticlib"]
+
+[features]
+# The C interface declared in include/aria2l.h.
+capi = []
+
+[dependencies]
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+sha2 = { version = "0.11", default-features = false }
+ureq = { version = "3.6.1", default-features = false, features = ["rustls-no-provider"] }
+
+[profile.release]
+lto = true
+codegen-units = 1

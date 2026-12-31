@@ -1,0 +1,554 @@
+// SPDX-FileCopyrightText: 2026 Tianyu (Sky) Lu
+// SPDX-License-Identifier: Apache-2.0
+
+//! The file a download is written to, and the small file that remembers how far it is.
+
+use std::ffi::OsString;
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+use sha2::{Digest, Sha256, Sha512};
+
+use crate::error::{Code, Error};
+use crate::options::{Checksum, Options};
+use crate::parts::Span;
+
+const STATE_SUFFIX: &str = ".aria2l";
+const STATE_HEAD: &str = "aria2l\t1";
+/// How many other names are tried for a file whose name is taken.
+const MOST_NAMES: u32 = 9999;
+
+/// What the state file holds.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct State {
+    pub length: u64,
+    /// Every URI, with what its server gave to identify the file.
+    pub sources: Vec<(String, Option<String>)>,
+    pub parts: Vec<Span>,
+}
+
+impl State {
+    fn write(&self) -> String {
+        let mut text = format!("{STATE_HEAD}\nlength\t{}\n", self.length);
+        for (uri, mark) in &self.sources {
+            text += &format!("source\t{uri}\t{}\n", mark.as_deref().unwrap_or(""));
+        }
+        for part in &self.parts {
+            text += &format!("part\t{}\t{}\n", part.start, part.end);
+        }
+        // Whoever reads a file without this line reads one that was not written to its end.
+        text + "end\n"
+    }
+
+    fn read(text: &str) -> Option<State> {
+        let mut state = State::default();
+        let mut lines = text.strip_suffix("end\n")?.lines();
+        if lines.next()? != STATE_HEAD {
+            return None;
+        }
+        for line in lines {
+            let mut fields = line.split('\t');
+            match fields.next()? {
+                "length" => state.length = fields.next()?.parse().ok()?,
+                "source" => {
+                    let uri = fields.next()?.to_owned();
+                    let mark = fields.next().filter(|m| !m.is_empty());
+                    state.sources.push((uri, mark.map(str::to_owned)));
+                }
+                "part" => {
+                    let part = fields.next()?.parse().ok()?..fields.next()?.parse().ok()?;
+                    if part.start >= part.end || part.end > state.length {
+                        return None;
+                    }
+                    state.parts.push(part);
+                }
+                _ => return None,
+            }
+        }
+        Some(state)
+    }
+}
+
+/// The names a download uses, and what it can go on with.
+#[derive(Debug, Clone)]
+pub struct Target {
+    pub path: PathBuf,
+    part: PathBuf,
+    state: PathBuf,
+    pub overwrite: bool,
+    pub resume: Resume,
+}
+
+#[derive(Debug, Clone)]
+pub enum Resume {
+    Fresh,
+    /// The state file fits the unfinished file.
+    State(State),
+    /// Some other program wrote this many bytes.
+    Begun(u64),
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = OsString::from(path);
+    name.push(suffix);
+    name.into()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn state_path(path: &Path, options: &Options) -> PathBuf {
+    let Some(dir) = &options.state_dir else {
+        return with_suffix(path, STATE_SUFFIX);
+    };
+    // Files of the same name in different directories share the state directory.
+    let full = std::path::absolute(path).unwrap_or_else(|_| path.into());
+    let hash = hex(&Sha256::digest(full.as_os_str().as_encoded_bytes())[..8]);
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(format!("-{hash}{STATE_SUFFIX}"));
+    dir.join(name)
+}
+
+/// The last segment of the path in `uri`, decoded, as a file name that stays in its directory.
+pub fn name_from_uri(uri: &str) -> String {
+    let rest = uri.split_once("://").map_or(uri, |(_, rest)| rest);
+    let rest = rest.split(['?', '#']).next().unwrap_or("");
+    let segment = rest.split_once('/').map_or("", |(_, path)| path);
+    let segment = segment.rsplit('/').next().unwrap_or("").as_bytes();
+    let mut bytes = Vec::with_capacity(segment.len());
+    let mut i = 0;
+    while i < segment.len() {
+        let code = segment
+            .get(i + 1..i + 3)
+            .filter(|c| segment[i] == b'%' && c.iter().all(u8::is_ascii_hexdigit))
+            .and_then(|c| u8::from_str_radix(std::str::from_utf8(c).ok()?, 16).ok());
+        bytes.push(code.unwrap_or(segment[i]));
+        i += if code.is_some() { 3 } else { 1 };
+    }
+    let name = String::from_utf8_lossy(&bytes).replace(['/', '\\'], "_");
+    let name = name.replace(|c: char| c.is_control(), "_");
+    match name.as_str() {
+        "" | "." | ".." => "index.html".into(),
+        _ => name,
+    }
+}
+
+impl Target {
+    /// Chooses the name. `in_use` tells whether another download of this session has it.
+    pub fn choose(
+        options: &Options,
+        uri: &str,
+        in_use: impl Fn(&Path) -> bool,
+    ) -> Result<Target, Error> {
+        let name = options
+            .out
+            .clone()
+            .unwrap_or_else(|| name_from_uri(uri).into());
+        let wanted = options.dir.join(name);
+        for n in 0..=MOST_NAMES {
+            let path = match n {
+                0 => wanted.clone(),
+                _ => with_suffix(&wanted, &format!(".{n}")),
+            };
+            if !in_use(&path)
+                && let Some(target) = Target::at(path, options)
+            {
+                return Ok(target);
+            }
+            if !options.auto_rename {
+                break;
+            }
+        }
+        let message = format!("{} is there already", wanted.display());
+        Err(Error::new(Code::FileExists, message))
+    }
+
+    /// `None` when the name is taken by something that is not to be replaced.
+    fn at(path: PathBuf, options: &Options) -> Option<Target> {
+        let suffix = &options.incomplete_suffix;
+        let part = with_suffix(&path, suffix);
+        let state = state_path(&path, options);
+        let size = fs::metadata(&part).ok().map(|m| m.len());
+        // A state file with an unfinished file beside it shows that the file is ours.
+        let ours = size.is_some() && state.exists();
+        let fits = |s: &State| {
+            size.is_some_and(|size| s.parts.last().is_none_or(|p| p.end <= size))
+                && options.expected_length.is_none_or(|l| l == s.length)
+        };
+        let saved = fs::read_to_string(&state)
+            .ok()
+            .and_then(|text| State::read(&text))
+            .filter(fits);
+        if !options.allow_overwrite && path.exists() && !suffix.is_empty() {
+            return None;
+        }
+        let resume = match (saved, size) {
+            (Some(saved), _) => Resume::State(saved),
+            (None, Some(size)) if options.go_on && !ours => Resume::Begun(size),
+            (None, Some(_)) if suffix.is_empty() && !ours && !options.allow_overwrite => {
+                return None;
+            }
+            _ => Resume::Fresh,
+        };
+        Some(Target {
+            path,
+            part,
+            state,
+            overwrite: options.allow_overwrite,
+            resume,
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct Store {
+    file: File,
+    target: Target,
+    /// How many snapshots were taken.
+    taken: AtomicU64,
+    saving: Mutex<Saving>,
+}
+
+#[derive(Debug, Default)]
+struct Saving {
+    /// The file is finished or given up: no state is written after that.
+    closed: bool,
+    /// Snapshots with a lower number are void.
+    oldest: u64,
+}
+
+/// A state to save, with its place in the order in which states were taken. Saves run on
+/// threads of their own, so one can come late: after a newer one, or after `restart`, when the
+/// parts it claims are gone.
+#[derive(Debug, Clone)]
+pub struct Snapshot {
+    number: u64,
+    state: State,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Finish {
+    Done,
+    WrongChecksum,
+    /// The download was stopped meanwhile.
+    Stopped,
+}
+
+#[cfg(unix)]
+fn write_at(file: &File, data: &[u8], at: u64) -> io::Result<()> {
+    std::os::unix::fs::FileExt::write_all_at(file, data, at)
+}
+
+#[cfg(unix)]
+fn read_at(file: &File, data: &mut [u8], at: u64) -> io::Result<usize> {
+    std::os::unix::fs::FileExt::read_at(file, data, at)
+}
+
+#[cfg(windows)]
+fn write_at(file: &File, mut data: &[u8], mut at: u64) -> io::Result<()> {
+    while !data.is_empty() {
+        let n = std::os::windows::fs::FileExt::seek_write(file, data, at)?;
+        data = &data[n..];
+        at += n as u64;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn read_at(file: &File, data: &mut [u8], at: u64) -> io::Result<usize> {
+    std::os::windows::fs::FileExt::seek_read(file, data, at)
+}
+
+/// Creates a file that only its owner can read, since addresses can hold passwords.
+fn create_private(path: &Path) -> io::Result<File> {
+    // One that a killed run left would keep the permissions it has.
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)
+}
+
+impl Store {
+    pub fn open(target: Target) -> Result<Store, Error> {
+        let what = target.part.display().to_string();
+        let error = |e| Error::file(&what, &e);
+        if let Some(dir) = target.part.parent() {
+            fs::create_dir_all(dir).map_err(error)?;
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&target.part)
+            .map_err(error)?;
+        // Two programs that write one file would each take the other's parts for their own.
+        if let Err(TryLockError::WouldBlock) = file.try_lock() {
+            let message = format!("{what} is being written by another program");
+            return Err(Error::new(Code::FileExists, message));
+        }
+        let store = Store {
+            file,
+            target,
+            taken: AtomicU64::new(0),
+            saving: Mutex::default(),
+        };
+        if matches!(store.target.resume, Resume::Fresh) {
+            store.restart()?;
+        }
+        Ok(store)
+    }
+
+    fn error(&self, e: &io::Error) -> Error {
+        Error::file(&self.target.part.display().to_string(), e)
+    }
+
+    pub fn write(&self, data: &[u8], at: u64) -> Result<(), Error> {
+        write_at(&self.file, data, at).map_err(|e| self.error(&e))
+    }
+
+    /// Empties the file and forgets its state, which would claim parts that are gone.
+    pub fn restart(&self) -> Result<(), Error> {
+        let mut saving = self.saving.lock().unwrap();
+        saving.oldest = self.taken.load(Relaxed);
+        self.forget()?;
+        self.file.set_len(0).map_err(|e| self.error(&e))
+    }
+
+    pub fn set_length(&self, length: u64) -> Result<(), Error> {
+        self.file.set_len(length).map_err(|e| self.error(&e))
+    }
+
+    fn forget(&self) -> Result<(), Error> {
+        match fs::remove_file(&self.target.state) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(self.error(&e)),
+            _ => Ok(()),
+        }
+    }
+
+    /// To be called when the state is taken, by the thread that also calls `restart`.
+    pub fn snapshot(&self, state: State) -> Snapshot {
+        let number = self.taken.fetch_add(1, Relaxed);
+        Snapshot { number, state }
+    }
+
+    /// Writes the state, after the data it speaks of, unless it is void by now.
+    pub fn save(&self, snapshot: &Snapshot) -> Result<(), Error> {
+        let mut saving = self.saving.lock().unwrap();
+        if saving.closed || snapshot.number < saving.oldest {
+            return Ok(());
+        }
+        let path = &self.target.state;
+        let new = with_suffix(path, ".new");
+        self.file
+            .sync_data()
+            .and_then(|()| match path.parent() {
+                Some(dir) => fs::create_dir_all(dir),
+                None => Ok(()),
+            })
+            .and_then(|()| {
+                let mut file = create_private(&new)?;
+                io::Write::write_all(&mut file, snapshot.state.write().as_bytes())?;
+                file.sync_data()?;
+                fs::rename(&new, path)
+            })
+            .map_err(|e| {
+                let _ = fs::remove_file(&new);
+                self.error(&e)
+            })?;
+        saving.oldest = snapshot.number;
+        Ok(())
+    }
+
+    fn hash<D: Digest>(&self) -> io::Result<Vec<u8>> {
+        let mut hash = D::new();
+        let mut data = vec![0; 1 << 20];
+        let mut at = 0;
+        loop {
+            match read_at(&self.file, &mut data, at) {
+                Ok(0) => return Ok(hash.finalize().to_vec()),
+                Ok(n) => {
+                    hash.update(&data[..n]);
+                    at += n as u64;
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// Checks the whole file and gives it its name.
+    pub fn finish(&self, checksum: Option<&Checksum>) -> Result<Finish, Error> {
+        let right = match checksum {
+            None => Ok(true),
+            Some(Checksum::Sha256(sum)) => self.hash::<Sha256>().map(|h| h == *sum),
+            Some(Checksum::Sha512(sum)) => self.hash::<Sha512>().map(|h| h == *sum),
+        };
+        if !right.map_err(|e| self.error(&e))? {
+            return Ok(Finish::WrongChecksum);
+        }
+        let mut saving = self.saving.lock().unwrap();
+        if saving.closed {
+            return Ok(Finish::Stopped);
+        }
+        self.file.sync_data().map_err(|e| self.error(&e))?;
+        let Target { path, part, .. } = &self.target;
+        if path != part {
+            if !self.target.overwrite && path.exists() {
+                let message = format!("{} is there already", path.display());
+                return Err(Error::new(Code::FileExists, message));
+            }
+            fs::rename(part, path).map_err(|e| self.error(&e))?;
+        }
+        saving.closed = true;
+        self.forget()?;
+        let _ = self.file.unlock();
+        Ok(Finish::Done)
+    }
+
+    /// Lets go of the file. Returns whether it was finished before.
+    pub fn close(&self) -> bool {
+        let finished = std::mem::replace(&mut self.saving.lock().unwrap().closed, true);
+        // Threads that wait for a silent server may hold the file open for a while yet.
+        let _ = self.file.unlock();
+        finished
+    }
+
+    pub fn remove(&self) {
+        self.close();
+        let _ = self.forget();
+        let _ = fs::remove_file(&self.target.part);
+    }
+}
+
+/// Tells file systems apart, also for a file that is not there yet.
+pub fn file_system(path: &Path) -> u64 {
+    #[cfg(unix)]
+    {
+        let full = std::path::absolute(path).unwrap_or_else(|_| path.into());
+        let there = full.ancestors().find_map(|dir| fs::metadata(dir).ok());
+        there.map_or(0, |m| std::os::unix::fs::MetadataExt::dev(&m))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_stay_in_their_directory() {
+        for (uri, name) in [
+            (
+                "http://h/a/gtk%2B-1%3A2.3.tar.gz?x=/y#z",
+                "gtk+-1:2.3.tar.gz",
+            ),
+            ("http://h/a+b", "a+b"),
+            ("http://h/100%", "100%"),
+            ("http://h/%zz%C3%A9", "%zzé"),
+            ("http://h", "index.html"),
+            ("http://h/a/", "index.html"),
+            ("http://h/%2e%2e", "index.html"),
+            ("http://h/%2e%2e%2Fpasswd", ".._passwd"),
+        ] {
+            assert_eq!(name_from_uri(uri), name, "{uri}");
+        }
+    }
+
+    #[test]
+    fn a_state_is_read_back_or_refused() {
+        let state = State {
+            length: 100,
+            sources: vec![
+                ("http://a/x".into(), Some("\"tag one\"".into())),
+                ("http://b/x".into(), None),
+            ],
+            parts: vec![0..10, 50..100],
+        };
+        let text = state.write();
+        assert_eq!(State::read(&text), Some(state));
+        for i in 0..text.len() {
+            assert_eq!(State::read(&text[..i]), None, "cut at {i}");
+        }
+        assert_eq!(State::read(&text.replace("part\t50", "part\t500")), None);
+    }
+
+    /// A new file of 100 bytes, in a directory of its own.
+    fn store(name: &str) -> (Options, Store) {
+        let tmp = concat!(env!("CARGO_MANIFEST_DIR"), "/target/tmp");
+        let options = Options {
+            dir: Path::new(tmp).join(format!("store-{}-{name}", std::process::id())),
+            ..Options::default()
+        };
+        let target = Target::choose(&options, "http://h/a", |_| false).unwrap();
+        let store = Store::open(target).unwrap();
+        store.set_length(100).unwrap();
+        (options, store)
+    }
+
+    fn received(part: Span) -> State {
+        State {
+            length: 100,
+            sources: vec![],
+            parts: vec![part],
+        }
+    }
+
+    /// What the next run would go on with.
+    fn found(options: &Options) -> Option<State> {
+        match Target::choose(options, "http://h/a", |_| false)
+            .ok()?
+            .resume
+        {
+            Resume::State(state) => Some(state),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_state_from_before_a_restart_is_not_saved() {
+        let (options, store) = store("restart");
+        let old = store.snapshot(received(0..60));
+        store.restart().unwrap();
+        store.set_length(100).unwrap();
+        store.save(&old).unwrap();
+        let late = found(&options);
+        store.save(&store.snapshot(received(0..5))).unwrap();
+        let next = found(&options);
+        fs::remove_dir_all(options.dir).unwrap();
+        assert_eq!((late, next), (None, Some(received(0..5))));
+    }
+
+    #[test]
+    fn an_older_state_does_not_replace_a_newer_one() {
+        let (options, store) = store("order");
+        let old = store.snapshot(received(0..10));
+        let new = store.snapshot(received(0..60));
+        // A killed run can leave this one behind.
+        fs::write(with_suffix(&store.target.state, ".new"), "").unwrap();
+        store.save(&new).unwrap();
+        store.save(&old).unwrap();
+        let last = found(&options);
+        #[cfg(unix)]
+        {
+            let mode = fs::metadata(&store.target.state).unwrap().permissions();
+            let mode = std::os::unix::fs::PermissionsExt::mode(&mode);
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        fs::remove_dir_all(options.dir).unwrap();
+        assert_eq!(last, Some(received(0..60)));
+    }
+}
