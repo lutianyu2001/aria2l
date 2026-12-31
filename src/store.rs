@@ -292,10 +292,17 @@ fn read_at(file: &File, data: &mut [u8], at: u64) -> io::Result<usize> {
 
 #[cfg(windows)]
 fn write_at(file: &File, mut data: &[u8], mut at: u64) -> io::Result<()> {
+    // Each write names its place, so those of several threads do not get in each other's way.
     while !data.is_empty() {
-        let n = std::os::windows::fs::FileExt::seek_write(file, data, at)?;
-        data = &data[n..];
-        at += n as u64;
+        match std::os::windows::fs::FileExt::seek_write(file, data, at) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => {
+                data = &data[n..];
+                at += n as u64;
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
     }
     Ok(())
 }
