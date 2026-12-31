@@ -69,7 +69,8 @@ typedef struct {
     const char *path;
 } aria2l_info;
 
-/* Called on the thread that calls the session. It must not call the session itself. */
+/* Called on the thread that calls the session. It must not call the session itself. A C++
+ * exception that leaves it ends the program. */
 typedef void (*aria2l_callback)(aria2l_event event, uint64_t id, void *user_data);
 
 /* The message of the last call that failed on this thread. */
