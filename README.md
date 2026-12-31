@@ -47,6 +47,7 @@ To stop, call `session.shutdown(false)`. To go on, add the same address with the
 
 For C, build this repository with `cargo build --release --features capi`, include [`aria2l.h`](include/aria2l.h) and
 link `target/release/libaria2l.a`.
+On Windows, link also `bcrypt`, `crypt32`, `ntdll`, `synchronization`, `userenv` and `ws2_32`.
 
 ## Options
 
@@ -92,6 +93,7 @@ Tested on:
 
 - Linux on x86-64, static musl programs included
 - macOS 15 on Apple silicon
+- Windows 10 on x86-64
 
 ## Disclaimer
 

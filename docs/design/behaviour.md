@@ -188,7 +188,10 @@ While a speed limit is set, parts are cut by size alone, since how fast a connec
   checksum.
 - TLS is rustls with ring, which has no key exchange that withstands quantum computers. The providers that have one need
   more tools to build for static musl, or recent processors.
-- It is tested on Linux on x86-64 alone.
+- On Windows, the first write behind a gap waits until the gap is filled with zeros, and the other connections of the
+  file wait with it. On a fast SSD that takes about 0.2 seconds for each GiB, on a slower disk longer. Files with
+  gaps (sparse files) would need unsafe code, which the library has only in its C interface.
+- It is tested on Linux and Windows 10 on x86-64, and on macOS 15 on Apple silicon.
 
 ## The Parts of the Program
 
